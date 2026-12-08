@@ -1,124 +1,79 @@
 import os
-import asyncio
-import datetime
+import tempfile
 from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
-import detection_engine
-from database import db
+from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+from detection_engine import analyze_payload, decode_qr_from_image
+from database.db import init_db, log_scan
 
-BOT_TOKEN = "8914940526:AAFX_-p6YQ7NNA43XdUnS65TPOViilz72TA"
-
-if hasattr(db, "init_db"):
-    db.init_db()
-
-def format_reply(result: dict) -> str:
-    verdict = result["verdict"]
-    score = result["risk_score"]
-    scores = result["scores"]
-    explanation = result["explanation"]
-
-    if verdict == "Malicious":
-        icon = "🔴"
-        action = "Blocked / Warning Issued"
-    elif verdict == "Suspicious":
-        icon = "🟡"
-        action = "Caution Advised"
-    else:
-        icon = "🟢"
-        action = "Passed to user"
-
-    return (
-        f"{icon} *VERDICT: {verdict.upper()}*\n"
-        f"📊 *Risk Score:* `{score}%`\n"
-        f"🌐 *Platform:* Telegram (Text / SMS)\n"
-        f"🛡️ *Action:* {action}\n\n"
-        f"🔍 *Signal Breakdown:*\n"
-        f"• NLP Text: `{scores['nlp']}%`\n"
-        f"• URL Analysis: `{scores['url']}%`\n"
-        f"• QR Decoder: `{scores['qr']}%`\n"
-        f"• Threat Intel: `{scores['threat_intel']}%`\n\n"
-        f"💡 *Reason:* {explanation}"
-    )
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "8914940526:AAFX_-p6YQ7NNA43XdUnS65TPOViilz72TA")
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🛡️ *PhishGuard AI Bot is Online!*\n\n"
-        "Send or forward any suspicious *text message*, *website link*, or *QR code image* to scan it instantly.",
+        "🛡️ *PhishGuard AI Bot Online*\n\n"
+        "Send me any:\n"
+        "• Suspicious URL / Link\n"
+        "• SMS / WhatsApp / Email text\n"
+        "• QR Code or Screenshot image\n\n"
+        "I will analyze it across our 4-Layer Threat Engine and sync results live to the web dashboard.",
         parse_mode="Markdown"
     )
 
-async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text or ""
-    user = update.effective_user.username or update.effective_user.first_name or "Telegram_User"
-
-    result = detection_engine.analyze(
-        text=text,
-        image_path=None,
-        platform="Telegram",
-        username=user
+def format_reply(result: dict, extra_note: str = "") -> str:
+    icon = {"Safe": "🟢", "Suspicious": "🟡", "Malicious": "🔴"}.get(result["verdict"], "⚪")
+    reasons_txt = "\n".join(f"• {r}" for r in result["reasons"])
+    note_line = f"{extra_note}\n" if extra_note else ""
+    return (
+        f"{icon} *Verdict:* {result['verdict']} (`{result['risk_score']}%`)\n"
+        f"📂 *Classification:* {result['source_type']}\n"
+        f"{note_line}\n"
+        f"*Analysis Details:*\n{reasons_txt}"
     )
 
-    now = datetime.datetime.now().strftime("%H:%M:%S")
-    icon = "🔴" if result["verdict"] == "Malicious" else ("🟡" if result["verdict"] == "Suspicious" else "🟢")
-    print(f"[{now}] 👤 @{user:<12} | 📂 Text / SMS     | {icon} {result['verdict'].upper()} ({result['risk_score']}%)")
-
-    await update.message.reply_text(format_reply(result), parse_mode="Markdown")
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg or not msg.text:
+        return
+    user = msg.from_user.username or msg.from_user.first_name or "Telegram_User"
+    result = analyze_payload(payload=msg.text, platform="Telegram")
+    log_scan("Telegram", user, result["source_type"], result["risk_score"], result["verdict"], msg.text)
+    await msg.reply_text(format_reply(result), parse_mode="Markdown")
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user.username or update.effective_user.first_name or "Telegram_User"
-    caption = update.message.caption or ""
-    temp_path = f"temp_tg_{update.message.message_id}.jpg"
+    msg = update.message
+    if not msg or not msg.photo:
+        return
+    user = msg.from_user.username or msg.from_user.first_name or "Telegram_User"
+    caption = msg.caption or ""
+    photo_file = await msg.photo[-1].get_file()
 
-    status_msg = await update.message.reply_text("🔍 Scanning QR code & image...")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
+        tmp_path = tmp.name
 
     try:
-        photo = update.message.photo[-1]
-        file = await context.bot.get_file(photo.file_id, read_timeout=60, connect_timeout=60)
-        await file.download_to_drive(temp_path, read_timeout=60, connect_timeout=60)
+        await photo_file.download_to_drive(tmp_path)
+        qr_data = decode_qr_from_image(tmp_path)
 
-        result = detection_engine.analyze(
-            text=caption,
-            image_path=temp_path,
-            platform="Telegram",
-            username=user
-        )
-
-        now = datetime.datetime.now().strftime("%H:%M:%S")
-        icon = "🔴" if result["verdict"] == "Malicious" else ("🟡" if result["verdict"] == "Suspicious" else "🟢")
-        print(f"[{now}] 👤 @{user:<12} | 📂 QR / Image     | {icon} {result['verdict'].upper()} ({result['risk_score']}%)")
-
-        await status_msg.edit_text(format_reply(result), parse_mode="Markdown")
-
-    except Exception as e:
-        print(f"[ERROR] Photo scan failed: {e}")
-        await status_msg.edit_text("⚠️ Network timeout while downloading image. Please send the QR photo once more.")
+        if qr_data:
+            combined = f"{qr_data} {caption}".strip()
+            result = analyze_payload(payload=combined, platform="Telegram", is_qr=True, is_image=True)
+            log_scan("Telegram", user, "QR Code (Quishing)", result["risk_score"], result["verdict"], qr_data)
+            await msg.reply_text(format_reply(result, f"🔍 *Decoded QR:* `{qr_data}`"), parse_mode="Markdown")
+        else:
+            result = analyze_payload(payload=caption, platform="Telegram", is_qr=False, is_image=True)
+            log_scan("Telegram", user, "Image / Media", result["risk_score"], result["verdict"], caption or "[Image Media]")
+            await msg.reply_text(format_reply(result, "🖼️ *Note:* No QR code detected; scanned caption/media."), parse_mode="Markdown")
     finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
 
 def main():
-    app = (
-        Application.builder()
-        .token(BOT_TOKEN)
-        .connect_timeout(60.0)
-        .read_timeout(60.0)
-        .write_timeout(60.0)
-        .pool_timeout(60.0)
-        .build()
-    )
-
+    init_db()
+    app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
-
-    print("=" * 62)
-    print("🛡️  PHISHGUARD AI — MULTI-PLATFORM THREAT DETECTION ENGINE")
-    print("🤖  Telegram Bot : @ak_cypher_bot [ONLINE]")
-    print("📡  Modules      : NLP | URL Analyzer | QR Decoder | Threat Intel")
-    print("=" * 62)
-    print("Listening for incoming messages & QR codes... (Press Ctrl+C to stop)\n")
-
-    app.run_polling(drop_pending_updates=True)
+    app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
+    print("Telegram Bot : @ak_cypher_bot [ONLINE] -> Synced to database/phishguard.db")
+    app.run_polling()
 
 if __name__ == "__main__":
     main()

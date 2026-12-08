@@ -1,188 +1,161 @@
-import inspect
-from database import db
-from modules.url_analyzer import extract_url, extract_urls, analyze_url, analyze_urls_in_text
-from modules import nlp_classifier, qr_decoder, threat_intel
-import mitigation
+import re
+from urllib.parse import urlparse
+import cv2
+from database.db import is_blacklisted, add_to_blacklist
 
+URL_REGEX = re.compile(r"(https?://[^\s]+|www\.[^\s]+|upi://[^\s]+)", re.IGNORECASE)
 
-def _call_dynamic(module, candidate_names, *args, default=None):
-    for name in candidate_names:
-        fn = getattr(module, name, None)
-        if callable(fn):
-            try:
-                return fn(*args)
-            except TypeError:
-                sig = inspect.signature(fn)
-                return fn(*args[:len(sig.parameters)])
-    return default
+SCAM_KEYWORDS = [
+    "urgent", "verify", "account suspended", "kyc", "pan update", "blocked",
+    "click here", "claim", "lottery", "winner", "prize", "free iphone",
+    "otp", "password", "bank alert", "login now", "limited time", "refund",
+    "customs", "parcel", "upi", "pin", "collect request", "crypto", "airdrop"
+]
 
+SUSPICIOUS_TLDS = (".xyz", ".top", ".tk", ".ml", ".ga", ".cf", ".gq", ".click", ".loan", ".work", ".zip")
+SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "goo.gl", "rb.gy", "is.gd", "cutt.ly")
+TRUSTED_DOMAINS = ("google.com", "github.com", "microsoft.com", "apple.com", "amazon.in", "sbi.co.in", "hdfcbank.com")
 
-def analyze(text: str = "", image_path: str = None, platform: str = "Telegram", username: str = "@user") -> dict:
-    if hasattr(db, "init_db"):
-        db.init_db()
+def decode_qr_from_image(image_path: str) -> str:
+    img = cv2.imread(image_path)
+    if img is None:
+        return ""
+    detector = cv2.QRCodeDetector()
+    data, _, _ = detector.detectAndDecode(img)
+    return data.strip() if data else ""
 
-    # 1. QR Code Decoding
+def extract_urls(text: str):
+    if not text:
+        return []
+    return URL_REGEX.findall(text)
+
+def get_domain(url: str) -> str:
+    if not url:
+        return ""
+    if url.lower().startswith("upi://"):
+        return "upi-payment-link"
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    return parsed.netloc.lower().split(":")[0]
+
+def analyze_payload(
+    payload: str,
+    platform: str = "Telegram",
+    is_qr: bool = False,
+    is_image: bool = False,
+    explicit_type: str = None
+) -> dict:
+    text = (payload or "").strip()
+    lower_text = text.lower()
+    urls = extract_urls(text)
+
+    # 1. Determine Classification Label
+    if explicit_type:
+        source_type = explicit_type
+    elif is_qr:
+        source_type = "QR Code (Quishing)"
+    elif is_image:
+        source_type = "Image / Media"
+    elif "subject:" in lower_text and ("from:" in lower_text or "@" in lower_text):
+        source_type = "Email"
+    elif urls:
+        source_type = "URL / Link"
+    else:
+        source_type = "Text / SMS"
+
+    # 2. Layer 1: NLP & Social Engineering Score (0 - 100)
+    matched_keywords = [kw for kw in SCAM_KEYWORDS if kw in lower_text]
+    nlp_score = min(100.0, len(matched_keywords) * 22.0)
+    if "!" in text and len(matched_keywords) >= 1:
+        nlp_score = min(100.0, nlp_score + 12.0)
+
+    # 3. Layer 2: URL & Domain Heuristics Score (0 - 100)
+    url_score = 0.0
+    flagged_domains = []
+    reasons = []
+
+    if matched_keywords:
+        reasons.append(f"Social engineering keywords: {', '.join(matched_keywords[:5])}")
+
+    for u in urls:
+        dom = get_domain(u)
+        flagged_domains.append(dom)
+        if any(dom == td or dom.endswith("." + td) for td in TRUSTED_DOMAINS):
+            url_score = max(url_score, 10.0)
+            continue
+
+        u_risk = 25.0
+        if u.lower().startswith("http://"):
+            u_risk += 25.0
+            reasons.append(f"Unencrypted HTTP link ({dom})")
+        if any(dom.endswith(tld) for tld in SUSPICIOUS_TLDS):
+            u_risk += 40.0
+            reasons.append(f"High-risk TLD detected ({dom})")
+        if any(sh in dom for sh in SHORTENERS):
+            u_risk += 30.0
+            reasons.append(f"URL shortener obscures destination ({dom})")
+        if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", dom):
+            u_risk += 45.0
+            reasons.append(f"Raw IP address URL ({dom})")
+        if "-" in dom and any(b in dom for b in ["paypal", "sbi", "hdfc", "icici", "amazon", "bank", "verify", "login"]):
+            u_risk += 35.0
+            reasons.append(f"Brand impersonation / typosquatting ({dom})")
+        if u.lower().startswith("upi://"):
+            u_risk = max(u_risk, 75.0)
+            reasons.append("Direct UPI payment QR/link trigger")
+
+        url_score = max(url_score, min(100.0, u_risk))
+
+    # 4. Layer 3: QR / Quishing Score (0 - 100)
     qr_score = 0.0
-    qr_urls = []
-    qr_reasons = []
-    if image_path:
-        qr_res = _call_dynamic(
-            qr_decoder,
-            ["decode_qr_from_image", "decode_qr", "scan_qr", "analyze_qr"],
-            image_path,
-            default={}
-        )
-        if isinstance(qr_res, tuple) and len(qr_res) >= 2:
-            qr_score = float(qr_res[0])
-            if isinstance(qr_res[1], str) and qr_res[1]:
-                qr_urls.append(qr_res[1])
-            elif isinstance(qr_res[1], list):
-                qr_urls.extend(qr_res[1])
-        elif isinstance(qr_res, dict):
-            qr_score = float(qr_res.get("score", 0.0))
-            if qr_res.get("url"):
-                qr_urls.append(qr_res["url"])
-            qr_urls.extend(qr_res.get("urls", []))
-            qr_reasons = qr_res.get("reasons", [])
-        elif isinstance(qr_res, str) and qr_res:
-            qr_urls.append(qr_res)
-            qr_score = 75.0
-            qr_reasons.append(f"QR code decoded URL: {qr_res}")
+    if is_qr:
+        qr_score = 40.0 + (45.0 if urls else 0.0)
+        qr_score = min(100.0, qr_score)
+        reasons.append("QR code payload analyzed for quishing")
 
-    # 2. URL Analysis (Text + QR URLs)
-    url_res = analyze_urls_in_text(text, extra_urls=qr_urls)
-    url_score = float(url_res.get("score", 0.0))
-    all_urls = url_res.get("urls", [])
-    domains = url_res.get("domains", [])
-    url_reasons = url_res.get("reasons", [])
+    # 5. Layer 4: Threat Intelligence Blacklist Score (0 - 100)
+    intel_score = 0.0
+    for dom in flagged_domains:
+        if is_blacklisted(dom):
+            intel_score = 100.0
+            reasons.append(f"Domain '{dom}' is in Threat Intelligence Blacklist")
 
-    # 3. NLP Text Classification (Calls predict_risk directly)
-    nlp_score = 0.0
-    nlp_reasons = []
-    if hasattr(nlp_classifier, "predict_risk"):
-        nlp_score, nlp_reasons = nlp_classifier.predict_risk(text)
-        nlp_score = float(nlp_score)
-    else:
-        nlp_res = _call_dynamic(
-            nlp_classifier,
-            ["analyze_text", "classify_text", "predict_phishing", "predict", "score_text"],
-            text,
-            default={"score": 0.0, "reasons": []}
-        )
-        if isinstance(nlp_res, tuple) and len(nlp_res) >= 2:
-            nlp_score, nlp_reasons = float(nlp_res[0]), nlp_res[1]
-        elif isinstance(nlp_res, dict):
-            nlp_score = float(nlp_res.get("score", nlp_res.get("risk_score", 0.0)))
-            nlp_reasons = nlp_res.get("reasons", [])
+    # Weighted Hybrid Risk Formula
+    risk_score = round(
+        (0.35 * nlp_score) +
+        (0.35 * url_score) +
+        (0.15 * qr_score) +
+        (0.15 * intel_score),
+        2
+    )
 
-    # 4. Threat Intelligence Check
-    ti_score = 0.0
-    ti_reasons = []
-    if hasattr(threat_intel, "check_threats"):
-        ti_res = threat_intel.check_threats(all_urls, domains)
-        if isinstance(ti_res, dict):
-            ti_score = float(ti_res.get("score", 0.0))
-            ti_reasons = ti_res.get("reasons", [])
-    else:
-        for u in all_urls:
-            ti_res = _call_dynamic(
-                threat_intel,
-                ["check_threat_intel", "check_url", "analyze_threat", "lookup"],
-                u,
-                default={}
-            )
-            if isinstance(ti_res, tuple) and len(ti_res) >= 2:
-                ti_score = max(ti_score, float(ti_res[0]))
-                ti_reasons.extend(ti_res[1])
-            elif isinstance(ti_res, dict):
-                ti_score = max(ti_score, float(ti_res.get("score", 0.0)))
-                ti_reasons.extend(ti_res.get("reasons", []))
+    # Boost if critical standalone vector triggers strongly
+    if intel_score == 100.0 or (url_score >= 85.0 and nlp_score >= 40.0):
+        risk_score = max(risk_score, 78.5)
 
-    # 5. Weighted Risk Formula
-    if image_path and qr_score > 0:
-        risk_score = (0.35 * nlp_score) + (0.35 * url_score) + (0.15 * qr_score) + (0.15 * ti_score)
-    else:
-        risk_score = (0.425 * nlp_score) + (0.425 * url_score) + (0.15 * ti_score)
-
-    # Escalate if Threat Intel confirms malicious match
-    if ti_score >= 80.0:
-        risk_score = max(risk_score, 85.0)
-
-    # Escalate if both NLP and URL strongly indicate phishing
-    if nlp_score >= 65.0 and url_score >= 80.0:
-        risk_score = max(risk_score, 76.5)
-
-    risk_score = round(min(100.0, risk_score), 1)
-
-    # 6. Verdict Thresholds
+    # 6. Final Verdict & Auto-Blacklisting
     if risk_score > 70.0:
         verdict = "Malicious"
+        for dom in flagged_domains:
+            if dom and not any(dom.endswith(td) for td in TRUSTED_DOMAINS):
+                add_to_blacklist(dom, platform)
     elif risk_score >= 30.0:
         verdict = "Suspicious"
     else:
         verdict = "Safe"
 
-    # 7. Source Type
-    if image_path and qr_urls:
-        source_type = "QR Code + Image"
-    elif all_urls:
-        source_type = "URL / Link"
-    else:
-        source_type = "Text / SMS"
-
-    # 8. Combine Explanations
-    all_reasons = list(dict.fromkeys(nlp_reasons + url_reasons + qr_reasons + ti_reasons))
-    explanation = "; ".join(all_reasons) if all_reasons else "No malicious indicators detected."
-
-    # 9. Mitigation & Auto-Blacklisting
-    action = _call_dynamic(
-        mitigation,
-        ["apply_mitigation", "get_mitigation_action", "mitigate"],
-        verdict, domains, risk_score,
-        default=("Blocked & Domain Blacklisted" if verdict == "Malicious" else ("Inline warning + User education sent" if verdict == "Suspicious" else "Passed to user"))
-    )
-
-    # 10. Log to SQLite DB
-    content_preview = (text or ", ".join(qr_urls) or "[Image Scan]")[:250]
-    scan_record = {
-        "platform": platform,
-        "username": username,
-        "source_type": source_type,
-        "content": content_preview,
-        "risk_score": risk_score,
-        "verdict": verdict,
-        "nlp_score": nlp_score,
-        "url_score": url_score,
-        "qr_score": qr_score,
-        "ti_score": ti_score,
-        "explanation": explanation,
-        "mitigation_action": action,
-    }
-    if hasattr(db, "log_scan"):
-        try:
-            db.log_scan(scan_record)
-        except Exception:
-            pass
+    if not reasons:
+        reasons.append("No malicious indicators detected")
 
     return {
-        "verdict": verdict,
-        "risk_score": risk_score,
         "platform": platform,
         "source_type": source_type,
-        "mitigation": action,
-        "explanation": explanation,
-        "scores": {
-            "nlp": round(nlp_score, 1),
-            "url": round(url_score, 1),
-            "qr": round(qr_score, 1),
-            "threat_intel": round(ti_score, 1)
-        }
+        "risk_score": risk_score,
+        "verdict": verdict,
+        "breakdown": {
+            "nlp_score": round(nlp_score, 2),
+            "url_score": round(url_score, 2),
+            "qr_score": round(qr_score, 2),
+            "threat_intel_score": round(intel_score, 2)
+        },
+        "reasons": reasons
     }
-
-
-# --- Compatibility aliases for app.py ---
-analyze_payload = analyze
-
-def decode_qr_from_image(image_path):
-    return _call_dynamic(qr_decoder, ["decode_qr_from_image", "decode_qr", "scan_qr", "analyze_qr"], image_path, default={})
-    
