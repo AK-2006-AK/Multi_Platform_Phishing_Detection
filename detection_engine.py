@@ -178,3 +178,11 @@ def analyze(text: str = "", image_path: str = None, platform: str = "Telegram", 
             "threat_intel": round(ti_score, 1)
         }
     }
+
+
+# --- Compatibility aliases for app.py ---
+analyze_payload = analyze
+
+def decode_qr_from_image(image_path):
+    return _call_dynamic(qr_decoder, ["decode_qr_from_image", "decode_qr", "scan_qr", "analyze_qr"], image_path, default={})
+    
