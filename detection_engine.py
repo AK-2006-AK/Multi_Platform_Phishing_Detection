@@ -9,12 +9,14 @@ SCAM_KEYWORDS = [
     "urgent", "verify", "account suspended", "kyc", "pan update", "blocked",
     "click here", "claim", "lottery", "winner", "prize", "free iphone",
     "otp", "password", "bank alert", "login now", "limited time", "refund",
-    "customs", "parcel", "upi", "pin", "collect request", "crypto", "airdrop"
+    "customs", "parcel", "upi", "pin", "collect request", "crypto", "airdrop",
+    "suspended", "deactivate", "unauthorized", "confirm", "reward", "offer"
 ]
 
 SUSPICIOUS_TLDS = (".xyz", ".top", ".tk", ".ml", ".ga", ".cf", ".gq", ".click", ".loan", ".work", ".zip")
 SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "goo.gl", "rb.gy", "is.gd", "cutt.ly")
 TRUSTED_DOMAINS = ("google.com", "github.com", "microsoft.com", "apple.com", "amazon.in", "sbi.co.in", "hdfcbank.com")
+
 
 def decode_qr_from_image(image_path: str) -> str:
     img = cv2.imread(image_path)
@@ -24,10 +26,12 @@ def decode_qr_from_image(image_path: str) -> str:
     data, _, _ = detector.detectAndDecode(img)
     return data.strip() if data else ""
 
+
 def extract_urls(text: str):
     if not text:
         return []
     return URL_REGEX.findall(text)
+
 
 def get_domain(url: str) -> str:
     if not url:
@@ -36,6 +40,7 @@ def get_domain(url: str) -> str:
         return "upi-payment-link"
     parsed = urlparse(url if "://" in url else f"http://{url}")
     return parsed.netloc.lower().split(":")[0]
+
 
 def analyze_payload(
     payload: str,
@@ -48,7 +53,7 @@ def analyze_payload(
     lower_text = text.lower()
     urls = extract_urls(text)
 
-    # 1. Determine Classification Label
+    # 1. Determine Input Classification Label
     if explicit_type:
         source_type = explicit_type
     elif is_qr:
@@ -62,13 +67,13 @@ def analyze_payload(
     else:
         source_type = "Text / SMS"
 
-    # 2. Layer 1: NLP & Social Engineering Score (0 - 100)
+    # 2. Layer 1: NLP & Social Engineering Classifier (0 - 100)
     matched_keywords = [kw for kw in SCAM_KEYWORDS if kw in lower_text]
-    nlp_score = min(100.0, len(matched_keywords) * 22.0)
+    nlp_score = min(100.0, len(matched_keywords) * 24.0)
     if "!" in text and len(matched_keywords) >= 1:
         nlp_score = min(100.0, nlp_score + 12.0)
 
-    # 3. Layer 2: URL & Domain Heuristics Score (0 - 100)
+    # 3. Layer 2: URL & Domain Heuristics (0 - 100)
     url_score = 0.0
     flagged_domains = []
     reasons = []
@@ -79,11 +84,12 @@ def analyze_payload(
     for u in urls:
         dom = get_domain(u)
         flagged_domains.append(dom)
+
         if any(dom == td or dom.endswith("." + td) for td in TRUSTED_DOMAINS):
             url_score = max(url_score, 10.0)
             continue
 
-        u_risk = 25.0
+        u_risk = 30.0
         if u.lower().startswith("http://"):
             u_risk += 25.0
             reasons.append(f"Unencrypted HTTP link ({dom})")
@@ -91,7 +97,7 @@ def analyze_payload(
             u_risk += 40.0
             reasons.append(f"High-risk TLD detected ({dom})")
         if any(sh in dom for sh in SHORTENERS):
-            u_risk += 30.0
+            u_risk += 35.0
             reasons.append(f"URL shortener obscures destination ({dom})")
         if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", dom):
             u_risk += 45.0
@@ -105,10 +111,10 @@ def analyze_payload(
 
         url_score = max(url_score, min(100.0, u_risk))
 
-    # 4. Layer 3: QR / Quishing Score (0 - 100)
+    # 4. Layer 3: QR / Quishing Decoder Score (0 - 100)
     qr_score = 0.0
     if is_qr:
-        qr_score = 40.0 + (45.0 if urls else 0.0)
+        qr_score = 45.0 + (45.0 if urls else 0.0)
         qr_score = min(100.0, qr_score)
         reasons.append("QR code payload analyzed for quishing")
 
@@ -128,8 +134,13 @@ def analyze_payload(
         2
     )
 
-    # Boost if critical standalone vector triggers strongly
-    if intel_score == 100.0 or (url_score >= 85.0 and nlp_score >= 40.0):
+    # Calibrate single-vector medium threats into the Suspicious band (30% - 70%)
+    if nlp_score >= 44.0 or url_score >= 50.0 or (is_qr and not urls):
+        single_signal_risk = round(max(nlp_score, url_score, qr_score) * 0.65, 2)
+        risk_score = max(risk_score, single_signal_risk)
+
+    # Escalate critical high-confidence threats into Malicious (> 70%)
+    if intel_score == 100.0 or (url_score >= 85.0 and nlp_score >= 40.0) or nlp_score >= 92.0:
         risk_score = max(risk_score, 78.5)
 
     # 6. Final Verdict & Auto-Blacklisting
