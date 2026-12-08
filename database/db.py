@@ -7,8 +7,10 @@ DB_DIR = os.path.join(BASE_DIR, "database")
 os.makedirs(DB_DIR, exist_ok=True)
 DB_PATH = os.path.join(DB_DIR, "phishguard.db")
 
+
 def get_connection():
     return sqlite3.connect(DB_PATH, check_same_thread=False)
+
 
 def init_db():
     conn = get_connection()
@@ -36,6 +38,7 @@ def init_db():
     conn.commit()
     conn.close()
 
+
 def add_to_blacklist(domain: str, source_platform: str):
     if not domain:
         return
@@ -49,6 +52,7 @@ def add_to_blacklist(domain: str, source_platform: str):
     finally:
         conn.close()
 
+
 def is_blacklisted(domain: str) -> bool:
     if not domain:
         return False
@@ -61,6 +65,7 @@ def is_blacklisted(domain: str) -> bool:
         return row is not None
     finally:
         conn.close()
+
 
 def log_scan(platform: str, username: str, source_type: str, risk_score: float, verdict: str, payload: str = ""):
     init_db()
@@ -85,6 +90,7 @@ def log_scan(platform: str, username: str, source_type: str, risk_score: float, 
     finally:
         conn.close()
 
+
 def fetch_recent_scans(limit: int = 100):
     init_db()
     conn = get_connection()
@@ -107,6 +113,7 @@ def fetch_recent_scans(limit: int = 100):
         ]
     finally:
         conn.close()
+
 
 def fetch_blacklist():
     init_db()

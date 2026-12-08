@@ -1,7 +1,6 @@
 import os
 import sqlite3
 import tempfile
-from datetime import datetime, timedelta
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -16,7 +15,6 @@ st.set_page_config(
 
 init_db()
 
-# --- Custom Cyber Dashboard Styling ---
 st.markdown("""
 <style>
     .block-container { padding-top: 1.4rem; padding-bottom: 2rem; }
@@ -28,6 +26,7 @@ st.markdown("""
     }
 </style>
 """, unsafe_allow_html=True)
+
 
 def load_database_records():
     if not os.path.exists(DB_PATH):
@@ -53,12 +52,13 @@ def load_database_records():
         conn.close()
     return scans_df, bl_df
 
+
 def seed_multi_channel_demo_data():
     samples = [
         ("Telegram", "Apputy_10", "Text / SMS", 0.0, "Safe", "Hey, are we meeting at college today?"),
-        ("Telegram", "Apputy_10", "URL / Link", 23.6, "Safe", "https://github.com/AK-2006-AK"),
+        ("Telegram", "Apputy_10", "URL / Link", 3.5, "Safe", "https://github.com/AK-2006-AK"),
         ("WhatsApp", "Student_User", "URL / Link", 88.5, "Malicious", "http://sbi-kyc-update-alert.xyz/verify"),
-        ("Instagram", "Insta_Monitor", "Text / SMS", 54.0, "Suspicious", "DM: Congrats! You won an iPhone 16 Pro, click link in bio to claim"),
+        ("Instagram", "Insta_Monitor", "Text / SMS", 46.5, "Suspicious", "Hey bro, check out my new portfolio page: http://arjun-dev-portfolio.online/home"),
         ("Email", "Mail_Gateway", "Email", 92.0, "Malicious", "From: security@paypal-verify-support.xyz | Urgent: Account suspended"),
         ("SMS", "Mobile_Shield", "Text / SMS", 78.4, "Malicious", "HDFC Bank: Your account will be blocked today. Update PAN: http://bit.ly/3xFake"),
         ("Telegram", "Apputy_10", "QR Code (Quishing)", 84.2, "Malicious", "upi://pay?pa=scammer@okicici&pn=PrizeClaim&am=5000")
@@ -66,11 +66,11 @@ def seed_multi_channel_demo_data():
     for plat, user, src, score, verd, pay in samples:
         log_scan(plat, user, src, score, verd, pay)
 
-# --- Top Header Bar ---
+
 h1, h2, h3 = st.columns([4, 1, 1])
 with h1:
     st.title("🛡️ PhishGuard AI — Multi-Platform Phishing & Scam Detection")
-    st.caption(f"6-Channel Threat Engine (Telegram • WhatsApp • Instagram • SMS • Email • QR) | Bot: `@ak_cypher_bot`")
+    st.caption("6-Channel Threat Engine (Telegram • WhatsApp • Instagram • SMS • Email • QR) | Bot: `@ak_cypher_bot`")
 with h2:
     st.write("")
     if st.button("🔄 Refresh Live Data", use_container_width=True):
@@ -81,7 +81,6 @@ with h3:
         seed_multi_channel_demo_data()
         st.rerun()
 
-# --- Main Navigation Tabs ---
 tab_overview, tab_scanner, tab_analytics, tab_arch = st.tabs([
     "🏠 Overview & Live Feed",
     "🔍 Multi-Platform Live Scanner",
@@ -91,9 +90,6 @@ tab_overview, tab_scanner, tab_analytics, tab_arch = st.tabs([
 
 scans_df, bl_df = load_database_records()
 
-# =========================================================
-# TAB 1: OVERVIEW & LIVE FEED (Your Original Charts + KPIs)
-# =========================================================
 with tab_overview:
     if scans_df.empty:
         st.info("No scans logged yet! Send a message/link/QR to `@ak_cypher_bot` on Telegram, use the **Live Scanner** tab, or click **⚡ Load Demo Scans** above.")
@@ -138,9 +134,6 @@ with tab_overview:
         show_cols = [c for c in ["timestamp", "platform", "username", "source_type", "payload", "risk_score", "verdict"] if c in scans_df.columns]
         st.dataframe(scans_df[show_cols].head(25), use_container_width=True)
 
-# =========================================================
-# TAB 2: MULTI-PLATFORM LIVE SCANNER (All 6 Channels)
-# =========================================================
 with tab_scanner:
     st.subheader("Scan Any Message, URL, Email, or QR Code Across 6 Channels")
     s_qr, s_msg, s_email = st.tabs([
@@ -181,13 +174,13 @@ with tab_scanner:
         with mc1:
             ch_select = st.selectbox("Channel", ["WhatsApp", "Instagram", "SMS", "Telegram", "Web Dashboard"])
         with mc2:
-            mode_select = st.selectbox("Input Classification", ["Auto-Detect (URL / Text)", "URL / Link", "Text / SMS"])
-        msg_input = st.text_area("Paste Message, DM, SMS, or URL", placeholder="e.g., http://verify-login-bonus.xyz/claim")
+            override_type = st.selectbox("Classification Mode", ["Auto-Detect (URL / Text)", "URL / Link", "Text / SMS"])
+        msg_text = st.text_area("Paste Message, DM, SMS, or URL", placeholder="e.g., http://verify-login-bonus.xyz/claim")
         if st.button("Analyze Message / Link", type="primary"):
-            if msg_input.strip():
-                exp_type = None if mode_select.startswith("Auto") else mode_select
-                res = analyze_payload(msg_input, platform=ch_select, explicit_type=exp_type)
-                log_scan(ch_select, "Dashboard_Admin", res["source_type"], res["risk_score"], res["verdict"], msg_input)
+            if msg_text.strip():
+                exp_type = None if override_type.startswith("Auto") else override_type
+                res = analyze_payload(msg_text, platform=ch_select, explicit_type=exp_type)
+                log_scan(ch_select, "Dashboard_Admin", res["source_type"], res["risk_score"], res["verdict"], msg_text)
                 st.metric("Classification & Verdict", f"{res['source_type']} — {res['verdict']}", f"Risk: {res['risk_score']}%")
                 st.json(res)
             else:
@@ -208,9 +201,6 @@ with tab_scanner:
             else:
                 st.warning("Paste email text first.")
 
-# =========================================================
-# TAB 3: DEEP THREAT ANALYTICS & FORENSICS
-# =========================================================
 with tab_analytics:
     if scans_df.empty:
         st.warning("No records available for deep analytics yet.")
@@ -267,9 +257,6 @@ with tab_analytics:
             st.subheader("🚫 Threat Intelligence Auto-Blacklist (> 70% Malicious Domains)")
             st.dataframe(bl_df, use_container_width=True)
 
-# =========================================================
-# TAB 4: PROJECT ARCHITECTURE & SCORING FORMULA
-# =========================================================
 with tab_arch:
     st.subheader("PhishGuard AI — Multi-Layer Hybrid Detection Architecture")
     st.latex(r"\text{Risk Score} = 0.35\,\text{NLP} + 0.35\,\text{URL} + 0.15\,\text{QR} + 0.15\,\text{Threat Intel}")
@@ -288,3 +275,4 @@ with tab_arch:
             "Weight": [35, 35, 15, 15]
         })
         st.plotly_chart(px.pie(weights_df, names="Detection Layer", values="Weight", hole=0.45, title="Hybrid Scoring Weight Allocation"), use_container_width=True)
+

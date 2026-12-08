@@ -138,7 +138,7 @@ def analyze_payload(
         2
     )
 
-    # Calibrate single-vector medium threats (like unencrypted HTTP / .online or moderate NLP) into Suspicious (30% - 70%)
+    # Calibrate single-vector medium threats into Suspicious (30% - 70%)
     if nlp_score >= 44.0 or url_score >= 45.0 or (is_qr and not urls):
         single_signal_risk = round(max(nlp_score, url_score, qr_score) * 0.62, 2)
         risk_score = max(risk_score, single_signal_risk)

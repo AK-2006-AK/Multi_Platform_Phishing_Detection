@@ -17,6 +17,7 @@ RED = "\033[91m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
 
+
 def show_startup_screen():
     os.system("cls" if os.name == "nt" else "clear")
     banner = f"""{CYAN}{BOLD}
@@ -53,10 +54,12 @@ def show_startup_screen():
     print(f"  {YELLOW}{BOLD}● ACTION       :{RESET} Press Ctrl+C to stop the bot safely")
     print(f"{CYAN}------------------------------------------------------------------------{RESET}\n")
 
+
 def log_terminal_event(user: str, source_type: str, verdict: str, score: float):
     ts = datetime.now().strftime("%H:%M:%S")
     v_color = GREEN if verdict == "Safe" else (YELLOW if verdict == "Suspicious" else RED)
     print(f"  [{ts}] {CYAN}@{user:<15}{RESET} | {source_type:<20} | {v_color}{BOLD}{verdict:<10}{RESET} ({score}%)")
+
 
 def format_reply(result: dict, extra_note: str = "") -> str:
     verdict = result["verdict"].upper()
@@ -89,12 +92,14 @@ def format_reply(result: dict, extra_note: str = "") -> str:
         f"💡 *Reason:* {reasons_txt}"
     )
 
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "🛡️ *PhishGuard AI Bot Online*\n\n"
         "Send any suspicious URL, SMS/WhatsApp/Email text, or QR Code image to scan.",
         parse_mode="Markdown"
     )
+
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -105,6 +110,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     log_scan("Telegram", user, result["source_type"], result["risk_score"], result["verdict"], msg.text)
     log_terminal_event(user, result["source_type"], result["verdict"], result["risk_score"])
     await msg.reply_text(format_reply(result), parse_mode="Markdown")
+
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -136,6 +142,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
+
 def main():
     init_db()
     show_startup_screen()
@@ -144,6 +151,7 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
