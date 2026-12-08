@@ -92,13 +92,13 @@ def analyze_payload(
 
         u_risk = 25.0
         if u.lower().startswith("http://"):
-            u_risk += 30.0
+            u_risk += 35.0
             reasons.append(f"Unencrypted HTTP link ({dom})")
         if any(dom.endswith(tld) for tld in HIGH_RISK_TLDS):
             u_risk += 45.0
             reasons.append(f"High-risk TLD detected ({dom})")
         elif any(dom.endswith(tld) for tld in GREY_AREA_TLDS):
-            u_risk += 20.0
+            u_risk += 25.0
             reasons.append(f"Unverified/low-reputation TLD ({dom})")
         if any(sh in dom for sh in SHORTENERS):
             u_risk += 35.0
@@ -138,12 +138,11 @@ def analyze_payload(
         2
     )
 
-    # Calibrate single-vector medium threats into Suspicious (30% - 70%)
-    if nlp_score >= 44.0 or url_score >= 45.0 or (is_qr and not urls):
-        single_signal_risk = round(max(nlp_score, url_score, qr_score) * 0.62, 2)
-        risk_score = max(risk_score, single_signal_risk)
+    # Guarantee Suspicious (30% - 70%) whenever HTTP/unverified link or moderate scam words appear
+    if url_score >= 50.0 or nlp_score >= 44.0 or (is_qr and not urls):
+        risk_score = max(risk_score, round(max(url_score, nlp_score, qr_score) * 0.60, 2))
 
-    # Escalate critical high-confidence threats into Malicious (> 70%)
+    # Guarantee Malicious (> 70%) for high-risk combinations or blacklisted domains
     if intel_score == 100.0 or (url_score >= 85.0 and nlp_score >= 40.0) or nlp_score >= 92.0:
         risk_score = max(risk_score, 78.5)
 
