@@ -13,7 +13,8 @@ SCAM_KEYWORDS = [
     "suspended", "deactivate", "unauthorized", "confirm", "reward", "offer"
 ]
 
-SUSPICIOUS_TLDS = (".xyz", ".top", ".tk", ".ml", ".ga", ".cf", ".gq", ".click", ".loan", ".work", ".zip")
+HIGH_RISK_TLDS = (".xyz", ".top", ".tk", ".ml", ".ga", ".cf", ".gq", ".click", ".loan", ".work", ".zip")
+GREY_AREA_TLDS = (".online", ".site", ".info", ".live", ".store", ".space", ".tech", ".icu", ".buzz")
 SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "goo.gl", "rb.gy", "is.gd", "cutt.ly")
 TRUSTED_DOMAINS = ("google.com", "github.com", "microsoft.com", "apple.com", "amazon.in", "sbi.co.in", "hdfcbank.com")
 
@@ -53,7 +54,7 @@ def analyze_payload(
     lower_text = text.lower()
     urls = extract_urls(text)
 
-    # 1. Determine Input Classification Label
+    # 1. Input Classification
     if explicit_type:
         source_type = explicit_type
     elif is_qr:
@@ -89,13 +90,16 @@ def analyze_payload(
             url_score = max(url_score, 10.0)
             continue
 
-        u_risk = 30.0
+        u_risk = 25.0
         if u.lower().startswith("http://"):
-            u_risk += 25.0
+            u_risk += 30.0
             reasons.append(f"Unencrypted HTTP link ({dom})")
-        if any(dom.endswith(tld) for tld in SUSPICIOUS_TLDS):
-            u_risk += 40.0
+        if any(dom.endswith(tld) for tld in HIGH_RISK_TLDS):
+            u_risk += 45.0
             reasons.append(f"High-risk TLD detected ({dom})")
+        elif any(dom.endswith(tld) for tld in GREY_AREA_TLDS):
+            u_risk += 20.0
+            reasons.append(f"Unverified/low-reputation TLD ({dom})")
         if any(sh in dom for sh in SHORTENERS):
             u_risk += 35.0
             reasons.append(f"URL shortener obscures destination ({dom})")
@@ -134,9 +138,9 @@ def analyze_payload(
         2
     )
 
-    # Calibrate single-vector medium threats into the Suspicious band (30% - 70%)
-    if nlp_score >= 44.0 or url_score >= 50.0 or (is_qr and not urls):
-        single_signal_risk = round(max(nlp_score, url_score, qr_score) * 0.65, 2)
+    # Calibrate single-vector medium threats (like unencrypted HTTP / .online or moderate NLP) into Suspicious (30% - 70%)
+    if nlp_score >= 44.0 or url_score >= 45.0 or (is_qr and not urls):
+        single_signal_risk = round(max(nlp_score, url_score, qr_score) * 0.62, 2)
         risk_score = max(risk_score, single_signal_risk)
 
     # Escalate critical high-confidence threats into Malicious (> 70%)
